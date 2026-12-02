@@ -2,35 +2,41 @@ namespace GamePlayArchitecture
 {
     public class APawn : AActor
     {
-        // 当前是谁在控制我？（如果是 null，说明我是个没灵魂的尸体/摆件）
         public AController Controller { get; private set; }
+        public virtual bool CanBePossessed => isActiveAndEnabled && !IsRetiring;
 
-        // --- 核心机制：被附身 ---
+        // Public entry points always maintain both sides of the relationship.
+        public void PossessedBy(AController newController) => newController?.Possess(this);
+        public void UnPossessed() => Controller?.UnPossess();
 
-        /// <summary>
-        /// 被控制器附身时调用（底层逻辑）
-        /// </summary>
-        public void PossessedBy(AController newController)
-        {
-            Controller = newController;
-            OnPossess(newController); // 通知子类
-        }
+        internal void BindController(AController controller) => Controller = controller;
+        internal void NotifyPossessed(AController controller) => OnPossess(controller);
+        internal void NotifyUnPossessed(AController previousController) => OnUnPossess(previousController);
 
-        /// <summary>
-        /// 被控制器抛弃时调用（底层逻辑）
-        /// </summary>
-        public void UnPossessed()
-        {
-            OnUnPossess(); // 先通知子类，拿到当前控制器的引用做一些判断。
-            Controller = null;
-        }
-
-        // --- 给子类重写的“回调” ---
-
-        // 当灵魂进入身体那一刻（比如：眼睛发光、播放音效）
         protected virtual void OnPossess(AController newController) { }
 
-        // 当灵魂离开身体那一刻（比如：瘫软在地、眼睛熄灭）
+        /// <summary>Both references are already cleared. Use the argument to inspect the old owner.</summary>
+        protected virtual void OnUnPossess(AController previousController) => OnUnPossess();
+
+        // Retained for existing Pawn subclasses that do not need the previous controller.
         protected virtual void OnUnPossess() { }
+
+        protected override void OnRetire()
+        {
+            Controller?.UnPossess();
+            base.OnRetire();
+        }
+
+        protected override void OnPoolRelease()
+        {
+            Controller?.UnPossess();
+            base.OnPoolRelease();
+        }
+
+        protected override void OnDestroy()
+        {
+            Controller?.UnPossess();
+            base.OnDestroy();
+        }
     }
 }

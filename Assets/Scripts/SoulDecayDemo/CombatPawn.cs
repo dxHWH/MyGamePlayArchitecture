@@ -2,6 +2,7 @@ using UnityEngine;
 using GamePlayArchitecture;
 
 
+[RequireComponent(typeof(Rigidbody))]
 public class CombatPawn : APawn
 {
     [Header("肉体属性")]
@@ -9,13 +10,34 @@ public class CombatPawn : APawn
     public float MaxLifespan = 5f; // 肉体保质期
     bool isDying = false;//爆炸中，防止重复触发死亡逻辑
 
+    public bool IsAlive => !isDying;
+    public override bool CanBePossessed => base.CanBePossessed && IsAlive && IsTickEnabled
+        && SurvivalGameState.AllowsGameplay;
+    public bool CanAct => CanBePossessed && Controller != null
+        && Controller.isActiveAndEnabled && Controller.IsTickEnabled
+        && Controller.ControlledPawn == this;
+
     private Renderer _renderer;
-    private TimerHandle _decayTimer; // 寿命倒计时把柄
+    private Rigidbody _rigidbody;
+    private Vector3 _moveDirection;
+    private TimerHandle _decayTimer = TimerHandle.Invalid; // 寿命倒计时把柄
 
     // 1. 将获取引用的逻辑提前到 Awake
     private void Awake()
     {
+        EnsureComponents();
+        EnabledTickPhases = TickPhases.Fixed;
+    }
+
+    private void EnsureComponents()
+    {
+        if (_rigidbody != null) return;
         _renderer = GetComponent<Renderer>();
+        _rigidbody = GetComponent<Rigidbody>();
+        _rigidbody.useGravity = false;
+        _rigidbody.constraints = RigidbodyConstraints.FreezeRotation | RigidbodyConstraints.FreezePositionY;
+        _rigidbody.interpolation = RigidbodyInterpolation.Interpolate;
+        _rigidbody.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
         // 如果有 Rigidbody 或 Collider 的获取，也全放这里
     }
 
@@ -26,13 +48,78 @@ public class CombatPawn : APawn
 
     public void Move(Vector3 direction, float deltaTime)
     {
-        transform.Translate(direction * MoveSpeed * deltaTime, Space.World);
+        // Controllers submit intent during Tick; only physics moves the body.
+        if (!CanAct || Time.timeScale <= 0f)
+        {
+            ResetMovement();
+            return;
+        }
+        _moveDirection = Vector3.ClampMagnitude(new Vector3(direction.x, 0f, direction.z), 1f);
+    }
+
+    public override void FixedTick(float fixedDeltaTime)
+    {
+        if (!CanAct || Time.timeScale <= 0f)
+        {
+            ResetMovement();
+            return;
+        }
+        _rigidbody.velocity = _moveDirection * MoveSpeed;
+    }
+
+    private void ResetMovement()
+    {
+        _moveDirection = Vector3.zero;
+        if (_rigidbody == null) return;
+        _rigidbody.velocity = Vector3.zero;
+        _rigidbody.angularVelocity = Vector3.zero;
+    }
+
+    public override void StopSimulation()
+    {
+        ResetMovement();
+        base.StopSimulation();
+    }
+
+    protected override void OnPoolAcquire()
+    {
+        base.OnPoolAcquire();
+        // Inactive factories do not guarantee Awake has run yet.
+        EnsureComponents();
+        StopDecayTimer();
+        isDying = false;
+        EnabledTickPhases = TickPhases.Fixed;
+        ResetMovement();
+        _rigidbody.detectCollisions = true;
+        transform.rotation = Quaternion.identity;
+        _rigidbody.rotation = Quaternion.identity;
+        foreach (Collider bodyCollider in GetComponentsInChildren<Collider>(true))
+            bodyCollider.enabled = true;
+        _renderer.material.color = Color.grey;
+    }
+
+    protected override void OnRetire()
+    {
+        isDying = true;
+        StopDecayTimer();
+        DisableCollision();
+        base.OnRetire();
+    }
+
+    protected override void OnPoolRelease()
+    {
+        StopDecayTimer();
+        ResetMovement();
+        base.OnPoolRelease();
     }
 
     // 变色逻辑升级：基于接口阵营的解耦变色
     protected override void OnPossess(AController newController)
     {
         base.OnPossess(newController);
+        ResetMovement();
+        StopDecayTimer();
+        _rigidbody.WakeUp();
 
         if (newController is IFactionMember factionMember)
         {
@@ -62,42 +149,36 @@ public class CombatPawn : APawn
 
  // Assets/Scripts/SoulDecayDemo/CombatPawn.cs
 
-protected override void OnUnPossess()
-{
-    // 获取当前正在离开的控制器引用
-    var leavingController = this.Controller;
-
-    base.OnUnPossess();
-
-    // 无论谁离开，都先停止倒计时器（防止 AI 身上如果有计时器产生干扰）
-    if (TimerSystem.HasInstance && _decayTimer != TimerHandle.Invalid)
+    protected override void OnUnPossess(AController leavingController)
     {
-        TimerSystem.Instance.StopTimer(_decayTimer);
+        base.OnUnPossess(leavingController);
+        ResetMovement();
+        StopDecayTimer();
+
+        if (leavingController is SoulPlayerController)
+        {
+            // An abandoned player body is retired immediately, even while its visual remains.
+            bool leaveCorpse = IsAlive;
+            isDying = true;
+            _renderer.material.color = Color.black;
+            gameObject.name = "Dead Body (Player's Old Shell)";
+            DisableCollision();
+            if (leaveCorpse) Despawn(3f);
+        }
+    }
+
+    private void StopDecayTimer()
+    {
+        if (_decayTimer != TimerHandle.Invalid && TimerSystem.HasInstance)
+            TimerSystem.Instance.StopTimer(_decayTimer);
         _decayTimer = TimerHandle.Invalid;
     }
-    // 只有当离开的灵魂是“玩家”时，才触发枯萎和销毁逻辑
-    if (leavingController is SoulPlayerController)
-    {
-        _renderer.material.color = Color.black;
-        gameObject.name = "Dead Body (Player's Old Shell)";
 
-        // 建议：如果你想让尸体还能被撞到，可以用 enabled = false
-        // 如果想彻底穿透，就 Destroy 碰撞体
-        Collider col = GetComponent<Collider>();
-        if (col != null) col.enabled = false; 
-
-        
-        // 物理销毁（回收内存）
-        if(!isDying)
-            Destroy(gameObject, 3.0f);
-    }
-    else
+    private void DisableCollision()
     {
-        // 如果离开的是 AI（例如正在被玩家夺舍），我们保持身体状态“新鲜”
-        // 这样玩家进去后，看到的就是彩色的、有碰撞的正常身体
-        Log.N($"AI 灵魂已迁出 {gameObject.name}，等待新主入驻...");
+        foreach (Collider bodyCollider in GetComponentsInChildren<Collider>(true))
+            bodyCollider.enabled = false;
     }
-}
 
     private void OnBodyExploded()
     {
@@ -109,74 +190,67 @@ protected override void OnUnPossess()
     // 大鱼吃小鱼的物理撞击真实加分（全阵营通用）
     private void OnCollisionEnter(Collision collision)
     {
-        // 1. 确保自己当前是被灵魂控制的“活体”，死尸不具备主动碾碎别人的能力
-        if (Controller is IFactionMember mySoul)
-        {
-            CombatPawn otherPawn = collision.gameObject.GetComponent<CombatPawn>();
+        ResolveContact(collision);
+    }
 
-            // 2. 对方必须也是个肉体，且【我的体型必须严格大于对方】
-            // 因为碰撞是双向触发的，大小判断保证了只有大的一方会执行这段击杀逻辑
-            if (otherPawn != null && this.transform.localScale.x > otherPawn.transform.localScale.x)
-            {
-                // [可选细节] 友军保护：如果对方也是活物，且跟我是同一阵营，就不互相碾压（防止红队吃红队）
-                // 如果你想看纯粹的混沌大乱斗，可以把这行 if 注释掉
-                if (otherPawn.Controller is IFactionMember otherSoul && otherSoul.FactionId == mySoul.FactionId)
-                {
-                    return;
-                }
+    private void OnCollisionStay(Collision collision)
+    {
+        // Possession can change factions without separating the existing contact pair.
+        ResolveContact(collision);
+    }
 
-                // 3. 判定受害者身份（如果碾碎的是玩家，后果很严重）
-                bool isCrushingPlayer = otherPawn.Controller is IFactionMember victim && victim.FactionId == EFaction.Player;
+    private void ResolveContact(Collision collision)
+    {
+        if (!CanAct || Time.timeScale <= 0f || !(Controller is IFactionMember mySoul)) return;
 
-                if (isCrushingPlayer)
-                {
-                    Log.N($"<color=red>惨烈！玩家被 {mySoul.FactionId} 碾碎了！</color>");
-                    // 【注意】：因为你之前的 Die 方法里规定只有 isExplosion=true 时才会结束游戏
-                    // 为了让玩家被碾死时也能触发 Game Over，这里强行传 true
-                    otherPawn.Die(isExplosion: true);
-                }
-                else
-                {
-                    Log.N($"<color=yellow>{mySoul.FactionId} 碾碎了一个低级躯体！得分 +1</color>");
-                    otherPawn.Die(isExplosion: false);
-                }
+        CombatPawn otherPawn = collision.collider.GetComponentInParent<CombatPawn>();
+        if (otherPawn == null || otherPawn == this || !otherPawn.CanAct) return;
+        if (!(otherPawn.Controller is IFactionMember otherSoul)
+            || otherSoul.FactionId == mySoul.FactionId) return;
 
-                // 4. 动态接入计分板：谁碾碎的，就给谁加分！
-                if (World.HasInstance && World.Instance.GameState is SurvivalGameState gameState)
-                {
-                    gameState.AddScore(mySoul.FactionId, 1);
-                }
-            }
-        }
+        // Either side may receive the contact first; a sleeping neighbour may not receive Stay.
+        // TryDie claims the victim once, so both callbacks can safely resolve the same contact.
+        float mySize = transform.lossyScale.x;
+        float otherSize = otherPawn.transform.lossyScale.x;
+        if (mySize > otherSize)
+            otherPawn.TryDie(otherSoul.FactionId == EFaction.Player, mySoul.FactionId);
+        else if (mySize < otherSize)
+            TryDie(mySoul.FactionId == EFaction.Player, otherSoul.FactionId);
     }
 
     public void Die(bool isExplosion = false)
     {
+        TryDie(isExplosion, null);
+    }
+
+    private bool TryDie(bool isExplosion, EFaction? scoringFaction)
+    {
+        // Return is deferred: claim the death before another contact can score it again.
+        if (!IsAlive || IsRetiring) return false;
+        bool wasPlayer = Controller is IFactionMember member && member.FactionId == EFaction.Player;
         isDying = true;
+        ResetMovement();
+        DisableCollision();
+        StopDecayTimer();
 
-        if (isExplosion)
-            Log.N("<color=red>肉体爆炸！</color>");
+        if (isExplosion) Log.N("[CombatPawn] Body expired or player was crushed.");
 
-        // 3. 通知裁判终止比赛 (仅当死的是玩家时)
-        if (isExplosion && Controller is IFactionMember member && member.FactionId == EFaction.Player)
-        {
-            // 只有明确查明这具死掉的身体里，装的是玩家的灵魂时，才宣告游戏失败
-            World.Instance.AuthorityGameMode.EndMatch();
-        }
+        // Record the terminal kill while the match is still running, then close the match.
+        if (scoringFaction.HasValue && World.HasInstance
+            && World.Instance.GameState is SurvivalGameState gameState)
+            gameState.AddScore(scoringFaction.Value, 1);
 
-        // 1. 如果当前有灵魂在驾驶，必须按规矩通知它解绑！
-        if (Controller != null)
-        {
-            Controller.UnPossess();
-        }
+        if (wasPlayer && World.HasInstance)
+            World.Instance.AuthorityGameMode?.EndMatch();
 
-        // 2. 切断计时器
-        if (TimerSystem.HasInstance && _decayTimer != TimerHandle.Invalid)
-        {
-            TimerSystem.Instance.StopTimer(_decayTimer);
-        }
+        if (Controller != null) Controller.UnPossess();
+        Despawn();
+        return true;
+    }
 
-        // 4. 最后才能体面地销毁自己
-        Destroy(gameObject);
+    protected override void OnDestroy()
+    {
+        StopDecayTimer();
+        base.OnDestroy();
     }
 }

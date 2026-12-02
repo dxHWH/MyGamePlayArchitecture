@@ -1,68 +1,89 @@
-using UnityEngine;
-
 namespace GamePlayArchitecture
 {
     public class AController : AActor
     {
-        // 我当前控制着谁？
         public APawn ControlledPawn { get; private set; }
+        private bool _changingPossession;
 
-        // --- 核心机制：附身 ---
-
-        /// <summary>
-        /// 核心方法：去控制一个 APawn
-        /// </summary>
+        /// <summary>Callbacks may detach, but a new transfer must wait until this transfer completes.</summary>
         public void Possess(APawn pawnToPossess)
         {
-            if (pawnToPossess == null) return;
-            if (ControlledPawn == pawnToPossess) return; // 已经在控制它了
+            if (_changingPossession || IsRetiring || !isActiveAndEnabled ||
+                pawnToPossess == null || !pawnToPossess.CanBePossessed ||
+                ControlledPawn == pawnToPossess) return;
 
-            // 1. 如果我现在控制着别人，先抛弃它
-            if (ControlledPawn != null)
+            _changingPossession = true;
+            try
             {
                 UnPossess();
-            }
+                if (pawnToPossess.Controller != null) pawnToPossess.Controller.UnPossess();
 
-            // 2. 如果那个 APawn 已经被别人控制了，把那个人踢掉 (可选，UE默认会踢掉)
-            if (pawnToPossess.Controller != null)
+                // Unpossess callbacks can retire either participant.
+                if (IsRetiring || !isActiveAndEnabled || pawnToPossess == null ||
+                    !pawnToPossess.CanBePossessed || pawnToPossess.Controller != null) return;
+
+                ControlledPawn = pawnToPossess;
+                pawnToPossess.BindController(this);
+                pawnToPossess.NotifyPossessed(this);
+                if (ControlledPawn == pawnToPossess && pawnToPossess.Controller == this)
+                    OnPossess(pawnToPossess);
+            }
+            finally
             {
-                pawnToPossess.Controller.UnPossess();
+                _changingPossession = false;
             }
-
-            // 3. 建立连接（双向绑定）
-            pawnToPossess.PossessedBy(this);
-            ControlledPawn = pawnToPossess;
-
-            // 4. 通知自己（比如切换 UI）
-            OnPossess(pawnToPossess);
-
-            Log.D($"{name} 附身控制了 {pawnToPossess.name}");
         }
 
-        /// <summary>
-        /// 核心方法：放弃当前的控制权
-        /// </summary>
         public void UnPossess()
         {
-            if (ControlledPawn == null)
-            {
-                Log.D($"{name} 不存在控制的对象，请检查");
-                return;
-            }
+            APawn previousPawn = ControlledPawn;
+            if (previousPawn == null) return;
 
-            Log.D($"{name} 放弃了 {ControlledPawn.name} 的控制权");
-
-            // 1. 通知 APawn 它自由了
-            ControlledPawn.UnPossessed();
-
-            // 2. 通知自己
-            OnUnPossess(ControlledPawn);
-
-            // 3. 断开引用
+            bool wasChanging = _changingPossession;
+            _changingPossession = true;
+            // Publish a consistent detached state BEFORE either notification can recycle an Actor.
             ControlledPawn = null;
+            bool ownedPawn = previousPawn.Controller == this;
+            if (ownedPawn) previousPawn.BindController(null);
+            try
+            {
+                if (ownedPawn)
+                {
+                    previousPawn.StopSimulation();
+                    previousPawn.NotifyUnPossessed(this);
+                }
+            }
+            finally
+            {
+                try { OnUnPossess(previousPawn); }
+                finally { _changingPossession = wasChanging; }
+            }
         }
 
-        // --- 回调函数 ---
+        public override void StopSimulation()
+        {
+            ControlledPawn?.StopSimulation();
+            base.StopSimulation();
+        }
+
+        protected override void OnRetire()
+        {
+            UnPossess();
+            base.OnRetire();
+        }
+
+        protected override void OnPoolRelease()
+        {
+            UnPossess();
+            base.OnPoolRelease();
+        }
+
+        protected override void OnDestroy()
+        {
+            UnPossess();
+            base.OnDestroy();
+        }
+
         protected virtual void OnPossess(APawn pawn) { }
         protected virtual void OnUnPossess(APawn pawn) { }
     }

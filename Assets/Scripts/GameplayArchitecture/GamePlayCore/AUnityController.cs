@@ -20,29 +20,44 @@ namespace GamePlayArchitecture
             Log.D("已注册输入系统");
         }
 
+        protected override void OnEnable()
+        {
+            base.OnEnable();
+            _inputControls?.Player.Enable();
+        }
+
+        protected override void OnDisable()
+        {
+            _inputControls?.Player.Disable();
+            base.OnDisable();
+        }
+
         protected override void OnDestroy()
         {
             if (_inputControls != null)
             {
                 _inputControls.Player.Disable();
+                _inputControls.Dispose();
+                _inputControls = null;
             }
             base.OnDestroy();
         }
 
         public override void Tick(float deltaTime)
         {
-            if (Time.timeScale == 0f) return;
             // 如果没有控制任何 APawn，就没有必要处理移动逻辑
             if (ControlledPawn == null) return;
+            if (!isActiveAndEnabled || !IsTickEnabled || Time.timeScale == 0f || _moveAction == null)
+            {
+                HandleMovement(Vector2.zero, deltaTime);
+                return;
+            }
 
             // 1. 从 Input System 读取值
             Vector2 inputVector = _moveAction.ReadValue<Vector2>();
 
-            // 2. 如果有输入，处理逻辑
-            if (inputVector.sqrMagnitude > 0.01f)
-            {
-                HandleMovement(inputVector, deltaTime);
-            }
+            // 2. 同时转发零输入，让缓存移动指令的 Pawn 在松键时停止。
+            HandleMovement(inputVector.sqrMagnitude > 0.01f ? inputVector : Vector2.zero, deltaTime);
         }
 
         protected virtual void HandleMovement(Vector2 input, float deltaTime)

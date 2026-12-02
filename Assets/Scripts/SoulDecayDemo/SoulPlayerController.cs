@@ -1,4 +1,7 @@
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
 using UnityEngine.InputSystem;
 using GamePlayArchitecture;
 
@@ -8,15 +11,18 @@ public class SoulPlayerController : AUnityController, IFactionMember
     // 实现接口：玩家生来就是 Player 阵营
     public EFaction FactionId { get; set; } = EFaction.Player;
 
+    private readonly List<RaycastResult> _uiRaycastResults = new List<RaycastResult>();
+
     public override void Tick(float deltaTime)
     {
-        // 1. 调用基类的 Tick 处理输入读取
+        CombatPawn pawn = ControlledPawn as CombatPawn;
+        if (!isActiveAndEnabled || !IsTickEnabled || Time.timeScale == 0f || pawn == null || !pawn.CanAct)
+        {
+            if (pawn != null) pawn.Move(Vector3.zero, deltaTime);
+            return;
+        }
+
         base.Tick(deltaTime);
-
-        // 如果没有肉体，或者时间暂停，不能思考和释放技能
-        if (Time.timeScale == 0f || ControlledPawn == null) return;
-
-        // 2. 夺舍专属逻辑：鼠标左键发射射线
         if (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
         {
             ExecuteSoulTransfer();
@@ -28,42 +34,67 @@ public class SoulPlayerController : AUnityController, IFactionMember
     {
         if (ControlledPawn is CombatPawn combatPawn)
         {
-            Vector3 moveDir = new Vector3(input.x, 0, input.y).normalized;
+            Vector3 moveDir = Vector3.ClampMagnitude(new Vector3(input.x, 0f, input.y), 1f);
             combatPawn.Move(moveDir, deltaTime);
         }
     }
 
+    public bool TrySoulTransfer(CombatPawn targetPawn)
+    {
+        CombatPawn currentPawn = ControlledPawn as CombatPawn;
+        if (!isActiveAndEnabled || !IsTickEnabled || Time.timeScale == 0f ||
+            currentPawn == null || currentPawn.Controller != this || !currentPawn.CanAct ||
+            targetPawn == null || targetPawn == currentPawn || !targetPawn.CanAct ||
+            !(targetPawn.Controller is IFactionMember targetSoul) || targetSoul.FactionId == FactionId)
+        {
+            return false;
+        }
+
+        Possess(targetPawn);
+        if (ControlledPawn != targetPawn || targetPawn.Controller != this) return false;
+
+        if (World.HasInstance && World.Instance.GameState is SurvivalGameState gameState)
+        {
+            gameState.AddScore(FactionId, 1);
+        }
+        return true;
+    }
+
     private void ExecuteSoulTransfer()
     {
-        Ray ray = Camera.main.ScreenPointToRay(Mouse.current.position.ReadValue());
+        Mouse mouse = Mouse.current;
+        Camera sceneCamera = Camera.main;
+        if (mouse == null || sceneCamera == null) return;
+
+        Vector2 pointerPosition = mouse.position.ReadValue();
+        if (IsPointerOverUI(pointerPosition)) return;
+
+        Ray ray = sceneCamera.ScreenPointToRay(pointerPosition);
         if (Physics.Raycast(ray, out RaycastHit hit))
         {
-            CombatPawn targetPawn = hit.collider.GetComponent<CombatPawn>();
+            TrySoulTransfer(hit.collider.GetComponentInParent<CombatPawn>());
+        }
+    }
 
-            // 规则验证：点中的是合法的肉体、不是自己现在的肉体、并且对方还活着
-            if (targetPawn != null && targetPawn != ControlledPawn && targetPawn.Controller != null)
+    private bool IsPointerOverUI(Vector2 pointerPosition)
+    {
+        var uiEventSystem = UnityEngine.EventSystems.EventSystem.current;
+        if (uiEventSystem == null) return false;
+
+        // Raycast this click's position; the UI module may not have updated yet.
+        var pointerData = new PointerEventData(uiEventSystem) { position = pointerPosition };
+        _uiRaycastResults.Clear();
+        uiEventSystem.RaycastAll(pointerData, _uiRaycastResults);
+        bool hitUI = false;
+        foreach (RaycastResult result in _uiRaycastResults)
+        {
+            if (result.module is GraphicRaycaster)
             {
-                // 核心阵营判断：看看目标体内的灵魂有没有签“阵营协议”
-                if (targetPawn.Controller is IFactionMember targetSoul)
-                {
-                    // 只有阵营不同，才能夺舍！
-                    if (targetSoul.FactionId != this.FactionId)
-                    {
-                        // 1. 霸道剥夺：踢出目标体内原有的敌对灵魂【注意】这一步UE框架下会默认执行
-                        //targetPawn.Controller.UnPossess();
-
-                        // 2. 灵魂转移：注入新身体！            
-                        this.Possess(targetPawn);
-
-                        // 3. 【完美契合新框架】：通过 World 枢纽，安全、规范地获取当前局的专属计分板
-                        if (World.HasInstance && World.Instance.GameState is SurvivalGameState gameState)
-                        {
-                            gameState.AddScore(EFaction.Player, 1);
-                            Log.N($"<color=green>夺舍成功！当前世界总分已更新。</color>");
-                        }
-                    }
-                }
+                hitUI = true;
+                break;
             }
         }
+        _uiRaycastResults.Clear();
+        return hitUI;
     }
 }

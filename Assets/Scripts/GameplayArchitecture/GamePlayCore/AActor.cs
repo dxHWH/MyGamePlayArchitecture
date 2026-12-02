@@ -1,54 +1,155 @@
+using System;
 using UnityEngine;
 
 namespace GamePlayArchitecture
 {
+    [Flags]
+    public enum TickPhases
+    {
+        None = 0,
+        Update = 1,
+        Fixed = 2,
+        Late = 4,
+        All = Update | Fixed | Late
+    }
+
     public class AActor : MonoBehaviour
     {
-        // 标记是否已经初始化
-        public bool HasBegunPlay { get; private set; } = false;
-        //标记是否启用Tick（兼容对象池）
-        public bool IsTickEnabled { get; set; } = true;
+        private bool _isTickEnabled = true;
+        private bool _isBeginningPlay;
+        private TickPhases _enabledTickPhases = TickPhases.Update;
+        internal Action<float> PoolReturnRequested;
+        internal bool HasFailedBeginPlay { get; private set; }
 
-        // --- Unity 底层接管区 ---
+        /// <summary>BeginPlay runs once per physical instance, including pooled actors.</summary>
+        public bool HasBegunPlay { get; private set; }
+        public bool IsRetiring { get; private set; }
+        public bool IsPoolManaged => PoolReturnRequested != null;
+        public TickPhases EnabledTickPhases
+        {
+            get => _enabledTickPhases;
+            set
+            {
+                bool removedPhase = (_enabledTickPhases & ~value) != 0;
+                _enabledTickPhases = value;
+                if (removedPhase) StopSimulation();
+            }
+        }
+
+        /// <summary>Master switch for all phases. Stopping dispatch must also stop simulation.</summary>
+        public bool IsTickEnabled
+        {
+            get => _isTickEnabled;
+            set
+            {
+                if (_isTickEnabled == value) return;
+                _isTickEnabled = value;
+                if (!value) StopSimulation();
+            }
+        }
+
+        protected virtual void OnEnable()
+        {
+            if (!IsRetiring) World.RegisterAActor(this);
+        }
 
         protected virtual void Start()
         {
-            // 游戏逻辑开始时，注册自己到世界
-            World.RegisterAActor(this);
+            // Idempotent fallback for actors enabled before the World exists.
+            if (!IsRetiring) World.RegisterAActor(this);
+        }
+
+        protected virtual void OnDisable()
+        {
+            World.UnregisterAActor(this);
+            StopSimulation();
         }
 
         protected virtual void OnDestroy()
         {
-            // 临死前从世界注销
-            if (World.HasInstance)
-                World.UnregisterAActor(this);
+            World.UnregisterAActor(this);
         }
 
-        // --- 我们定义的 UE 风格生命周期 ---
+        internal void EnsureBeginPlay()
+        {
+            if (HasBegunPlay || _isBeginningPlay || HasFailedBeginPlay) return;
+            _isBeginningPlay = true;
+            try
+            {
+                BeginPlay();
+                HasBegunPlay = true;
+            }
+            catch
+            {
+                HasBegunPlay = false;
+                HasFailedBeginPlay = true;
+                throw;
+            }
+            finally { _isBeginningPlay = false; }
+        }
 
-        /// <summary>
-        /// 替代 Start()。
-        /// 当 World 决定这一帧游戏开始，或者物体生成完毕后调用。
-        /// </summary>
         public virtual void BeginPlay()
         {
             HasBegunPlay = true;
-            // 子类在这里写初始化逻辑
         }
+
+        public virtual void Tick(float deltaTime) { }
+        public virtual void FixedTick(float fixedDeltaTime) { }
+        public virtual void LateTick(float deltaTime) { }
+
+        /// <summary>Clear movement/forces when dispatch stops; override for physical actors.</summary>
+        public virtual void StopSimulation() { }
 
         /// <summary>
-        /// 替代 Update()。
-        /// 由 World 统一驱动。
+        /// Immediately remove an actor from gameplay. Actual pool return is deferred until
+        /// the current callbacks have finished; the instance cannot be acquired meanwhile.
         /// </summary>
-        /// <param name="deltaTime">这一帧的时间增量</param>
-        public virtual void Tick(float deltaTime)
+        public void Retire()
         {
-            // 子类在这里写每帧逻辑
+            if (IsRetiring) return;
+            IsRetiring = true;
+            World.UnregisterAActor(this);
+            StopSimulation();
+            OnRetire();
         }
 
-        public void SetActorTickEnabled(bool bEnabled)
+        public void Despawn(float delay = 0f)
         {
-            IsTickEnabled = bEnabled;
+            if (float.IsNaN(delay) || float.IsInfinity(delay) || delay < 0f)
+                throw new ArgumentOutOfRangeException(nameof(delay));
+            if (PoolReturnRequested != null)
+            {
+                PoolReturnRequested(delay);
+                return;
+            }
+            Retire();
+            Destroy(gameObject, delay);
+        }
+
+        internal void PrepareForPoolAcquire()
+        {
+            IsRetiring = false;
+            enabled = true;
+            IsTickEnabled = true;
+            OnPoolAcquire();
+        }
+
+        internal void PrepareForPoolRelease()
+        {
+            OnPoolRelease();
+        }
+
+        protected virtual void OnRetire() { }
+
+        /// <summary>Per-lease reset, called while inactive, before configuration and activation.</summary>
+        protected virtual void OnPoolAcquire() { }
+
+        /// <summary>Per-lease cleanup, called while inactive at the deferred return boundary.</summary>
+        protected virtual void OnPoolRelease() { }
+
+        public void SetActorTickEnabled(bool enabled)
+        {
+            IsTickEnabled = enabled;
         }
     }
 }

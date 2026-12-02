@@ -8,6 +8,14 @@ public class SimpleAIController : AController, IFactionMember
 
     private float _randomOffset;
 
+    protected override void OnPoolAcquire()
+    {
+        base.OnPoolAcquire();
+        FactionId = EFaction.Neutral;
+        EnabledTickPhases = TickPhases.Update;
+        _randomOffset = Random.Range(0f, 100f);
+    }
+
     public override void BeginPlay()
     {
         base.BeginPlay();
@@ -20,7 +28,12 @@ public class SimpleAIController : AController, IFactionMember
         base.Tick(deltaTime);
 
         // 如果没有肉体，或者时间暂停，AI 停止思考
-        if (Time.timeScale == 0f || ControlledPawn == null) return;
+        CombatPawn controlledBody = ControlledPawn as CombatPawn;
+        if (!isActiveAndEnabled || !IsTickEnabled || Time.timeScale == 0f || controlledBody == null || !controlledBody.CanAct)
+        {
+            if (controlledBody != null) controlledBody.Move(Vector3.zero, deltaTime);
+            return;
+        }
 
         // 使用柏林噪声生成一个平滑的随机移动方向，模拟瞎逛
         float x = Mathf.PerlinNoise(Time.time * 0.5f, _randomOffset) * 2 - 1;
@@ -36,6 +49,6 @@ public class SimpleAIController : AController, IFactionMember
     {
         base.OnUnPossess(pawn);
         // AI 失去肉体后毫无意义，直接自我销毁，绝不驻留内存！
-        Destroy(gameObject);
+        Despawn();
     }
 }

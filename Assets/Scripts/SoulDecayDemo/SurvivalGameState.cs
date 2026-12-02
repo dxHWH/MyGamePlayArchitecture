@@ -24,6 +24,11 @@ namespace GamePlayArchitecture
 // 【2. 统筹全服分数的专属计分板】
 public class SurvivalGameState : AGameState
 {
+    // Standalone Pawn demos have no match state; a running Survival match owns gameplay.
+    public static bool AllowsGameplay => !World.HasInstance
+        || !(World.Instance.GameState is SurvivalGameState state)
+        || state.MatchState == EMatchState.InProgress;
+
     public int PlayerScore { get; private set; }
     public int RedAIScore { get; private set; }
     public int BlueAIScore { get; private set; }
@@ -40,6 +45,8 @@ public class SurvivalGameState : AGameState
     // 开放给外界（Controller 或 Pawn）调用的加分接口
     public void AddScore(EFaction faction, int amount)
     {
+        if (MatchState != EMatchState.InProgress) return;
+
         switch (faction)
         {
             case EFaction.Player:
