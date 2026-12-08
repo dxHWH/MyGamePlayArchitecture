@@ -1,9 +1,27 @@
+using UnityEngine;
+
 namespace GamePlayArchitecture
 {
     public class AController : AActor
     {
         public APawn ControlledPawn { get; private set; }
         private bool _changingPossession;
+
+        /// <summary>玩家输入和 AI 共用的提交权限；输入控制器还可检查输入源是否可用。</summary>
+        public virtual bool CanSubmitMovement => isActiveAndEnabled && IsTickEnabled && !IsRetiring && Time.timeScale > 0f;
+
+        /// <summary>只提交意图，不负责速度、deltaTime、Transform 或刚体的具体运动。</summary>
+        public bool SubmitMovementInput(Vector3 worldDirection)
+        {
+            var pawn = ControlledPawn;
+            if (pawn == null || pawn.Controller != this) return false;
+            if (!CanSubmitMovement)
+            {
+                pawn.StopSimulation();
+                return false;
+            }
+            return pawn.SetMovementInput(worldDirection);
+        }
 
         /// <summary>Callbacks may detach, but a new transfer must wait until this transfer completes.</summary>
         public void Possess(APawn pawnToPossess)
@@ -24,6 +42,7 @@ namespace GamePlayArchitecture
 
                 ControlledPawn = pawnToPossess;
                 pawnToPossess.BindController(this);
+                pawnToPossess.StopSimulation();
                 pawnToPossess.NotifyPossessed(this);
                 if (ControlledPawn == pawnToPossess && pawnToPossess.Controller == this)
                     OnPossess(pawnToPossess);

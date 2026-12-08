@@ -38,7 +38,7 @@ Copy-Item -Path (Join-Path $PSScriptRoot 'Unity/Runtime/*.cs') -Destination $run
 $logPath = Join-Path $validationRoot 'unity-regression.log'
 $arguments = @('-batchmode', '-nographics', '-projectPath', ('"' + $validationRoot + '"'),
     '-executeMethod', $EntryPoint, '-logFile', ('"' + $logPath + '"'))
-$resultName = if ($EntryPoint -eq 'GameplayStartupRegression.RunPlayMode') { 'gameplay-startup-results.txt' } else { 'gameplay-regression-results.txt' }
+$resultName = if ($EntryPoint -eq 'GameplayStartupRegression.RunPlayMode') { 'gameplay-startup-results.txt' } elseif ($EntryPoint -eq 'CombatRegression.RunPlayMode') { 'combat-regression-results.txt' } else { 'gameplay-regression-results.txt' }
 $unityProcess = Start-Process -FilePath $UnityPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
 [pscustomobject]@{
     ProcessId = $unityProcess.Id

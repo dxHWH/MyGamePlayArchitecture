@@ -1,0 +1,4 @@
+BaseReduction,Faction,HurtInvulnerabilityBuff,Id,InitialHealth,InitialHealthFraction
+0,enemy,,enemy,FullFinalMaximum,1
+0,enemy,,fastEnemy,FullFinalMaximum,1
+0,player,buff.hurtInvulnerability,player,FullFinalMaximum,1
